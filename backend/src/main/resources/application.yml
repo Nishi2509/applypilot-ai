@@ -34,7 +34,7 @@ app:
     client-secret: ${GOOGLE_CLIENT_SECRET:}
     redirect-uri: ${GOOGLE_REDIRECT_URI:http://localhost:8080/api/v1/integrations/google/callback}
   frontend:
-    base-url: ${APP_FRONTEND_BASE_URL:http://localhost:3001}
+    base-url: ${APP_FRONTEND_BASE_URL:http://localhost:3000}
   security:
     token-encryption-key: ${APP_TOKEN_ENCRYPTION_KEY:}
   web-search:

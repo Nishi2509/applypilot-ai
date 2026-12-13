@@ -1,0 +1,1 @@
+ALTER TABLE master_resumes MODIFY COLUMN tex_path VARCHAR(1024) NULL;

@@ -41,42 +41,63 @@ public class MasterResumeService {
 
     public MasterResumeResponse latest(UUID userId) {
         try {
-            return jdbc.queryForObject("SELECT id, version_number, pdf_path, tex_path, target_roles, uploaded_at FROM master_resumes WHERE user_id=? ORDER BY version_number DESC LIMIT 1", (rs, row) -> response(rs), uuidBytes(userId));
+            return jdbc.queryForObject("SELECT id, version_number, pdf_path, tex_path, target_roles, uploaded_at FROM master_resumes WHERE user_id=? AND archived_at IS NULL ORDER BY version_number DESC LIMIT 1", (rs, row) -> response(rs), uuidBytes(userId));
         } catch (org.springframework.dao.EmptyResultDataAccessException exception) { throw new NotFoundException("No master resume has been uploaded"); }
     }
 
-    public List<MasterResumeResponse> list(UUID userId) { return jdbc.query("SELECT id, version_number, pdf_path, tex_path, target_roles, uploaded_at FROM master_resumes WHERE user_id=? ORDER BY version_number DESC", (rs, row) -> response(rs), uuidBytes(userId)); }
+    public List<MasterResumeResponse> list(UUID userId) { return jdbc.query("SELECT id, version_number, pdf_path, tex_path, target_roles, uploaded_at FROM master_resumes WHERE user_id=? AND archived_at IS NULL ORDER BY version_number DESC", (rs, row) -> response(rs), uuidBytes(userId)); }
 
     @Transactional
     public MasterResumeResponse upload(UUID userId, MultipartFile pdf, MultipartFile tex, String targetRoles) {
         validatePdf(pdf);
-        validateTex(tex);
+        if (tex != null) validateTex(tex);
         String hash = hash(pdf);
         MasterResumeResponse existing = findByHash(userId, hash);
-        if (existing != null) return existing;
+        if (existing != null) {
+            Boolean archived = jdbc.queryForObject("SELECT archived_at IS NOT NULL FROM master_resumes WHERE id=? AND user_id=?", Boolean.class, uuidBytes(existing.id()), uuidBytes(userId));
+            if (!Boolean.TRUE.equals(archived)) return existing;
+            String relativeDirectory = userId + "/v" + existing.versionNumber();
+            Path directory = securePath(relativeDirectory);
+            try {
+                Files.createDirectories(directory);
+                copy(pdf, directory.resolve("master-resume.pdf"));
+                if (tex != null) copy(tex, directory.resolve("master-resume.tex"));
+            } catch (IOException exception) { throw new IllegalStateException("Could not restore your master resume files", exception); }
+            Instant now = Instant.now();
+            String roles = cleanRoles(targetRoles);
+            jdbc.update("UPDATE master_resumes SET archived_at=NULL, pdf_path=?, tex_path=?, target_roles=?, uploaded_at=?, updated_at=? WHERE id=? AND user_id=?", relativeDirectory + "/master-resume.pdf", tex == null ? null : relativeDirectory + "/master-resume.tex", roles, Timestamp.from(now), Timestamp.from(now), uuidBytes(existing.id()), uuidBytes(userId));
+            return new MasterResumeResponse(existing.id(), existing.versionNumber(), "master-resume.pdf", tex == null ? null : "master-resume.tex", roles, now);
+        }
         int version = nextVersion(userId);
         String relativeDirectory = userId + "/v" + version;
         Path directory = securePath(relativeDirectory);
         Path pdfPath = directory.resolve("master-resume.pdf");
-        Path texPath = directory.resolve("master-resume.tex");
+        Path texPath = tex == null ? null : directory.resolve("master-resume.tex");
         try {
             Files.createDirectories(directory);
             copy(pdf, pdfPath);
-            copy(tex, texPath);
+            if (tex != null) copy(tex, texPath);
         } catch (IOException exception) { throw new IllegalStateException("Could not save your master resume files", exception); }
         UUID id = UUID.randomUUID();
         Instant now = Instant.now();
         String roles = cleanRoles(targetRoles);
-        jdbc.update("INSERT INTO master_resumes (id,user_id,version_number,tex_path,pdf_path,content_hash,target_roles,uploaded_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)", uuidBytes(id), uuidBytes(userId), version, relativeDirectory + "/master-resume.tex", relativeDirectory + "/master-resume.pdf", hash, roles, Timestamp.from(now), Timestamp.from(now), Timestamp.from(now));
-        return new MasterResumeResponse(id, version, "master-resume.pdf", "master-resume.tex", roles, now);
+        jdbc.update("INSERT INTO master_resumes (id,user_id,version_number,tex_path,pdf_path,content_hash,target_roles,uploaded_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)", uuidBytes(id), uuidBytes(userId), version, tex == null ? null : relativeDirectory + "/master-resume.tex", relativeDirectory + "/master-resume.pdf", hash, roles, Timestamp.from(now), Timestamp.from(now), Timestamp.from(now));
+        return new MasterResumeResponse(id, version, "master-resume.pdf", tex == null ? null : "master-resume.tex", roles, now);
     }
 
     @Transactional
     public MasterResumeResponse updateRoles(UUID userId, UUID id, MasterResumeRolesRequest request) {
         Instant now = Instant.now();
-        int changed = jdbc.update("UPDATE master_resumes SET target_roles=?, updated_at=? WHERE id=? AND user_id=?", cleanRoles(request.targetRoles()), Timestamp.from(now), uuidBytes(id), uuidBytes(userId));
+        int changed = jdbc.update("UPDATE master_resumes SET target_roles=?, updated_at=? WHERE id=? AND user_id=? AND archived_at IS NULL", cleanRoles(request.targetRoles()), Timestamp.from(now), uuidBytes(id), uuidBytes(userId));
         if (changed == 0) throw new NotFoundException("Master resume not found");
         return jdbc.queryForObject("SELECT id, version_number, pdf_path, tex_path, target_roles, uploaded_at FROM master_resumes WHERE id=? AND user_id=?", (rs, row) -> response(rs), uuidBytes(id), uuidBytes(userId));
+    }
+
+    @Transactional
+    public void delete(UUID userId, UUID id) {
+        Timestamp now = Timestamp.from(Instant.now());
+        int changed = jdbc.update("UPDATE master_resumes SET archived_at=?, updated_at=? WHERE id=? AND user_id=? AND archived_at IS NULL", now, now, uuidBytes(id), uuidBytes(userId));
+        if (changed == 0) throw new NotFoundException("Master resume not found");
     }
 
     public Resource downloadPdf(UUID userId) { return resource(userId, true); }
@@ -105,6 +126,7 @@ public class MasterResumeService {
 
     private Resource resource(UUID userId, boolean pdf) {
         MasterResumeResponse latest = latest(userId);
+        if (!pdf && latest.texFileName() == null) throw new NotFoundException("This master resume has no LaTeX source file");
         Path file = securePath(userId + "/v" + latest.versionNumber() + (pdf ? "/master-resume.pdf" : "/master-resume.tex"));
         try {
             Resource resource = new UrlResource(file.toUri());
@@ -139,6 +161,6 @@ public class MasterResumeService {
     private static Set<String> terms(String value) { return java.util.Arrays.stream(value.toLowerCase(Locale.ROOT).split("[^a-z0-9]+")) .filter(word -> word.length() > 1 && !Set.of("developer", "engineer", "senior", "junior", "role", "position", "software").contains(word)).collect(java.util.stream.Collectors.toSet()); }
     private static byte[] uuidBytes(UUID id) { return ByteBuffer.allocate(16).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits()).array(); }
     private static UUID uuid(byte[] bytes) { ByteBuffer buffer = ByteBuffer.wrap(bytes); return new UUID(buffer.getLong(), buffer.getLong()); }
-    private static String fileName(String path) { return Path.of(path).getFileName().toString(); }
+    private static String fileName(String path) { return path == null ? null : Path.of(path).getFileName().toString(); }
     public record SelectedResume(UUID id, int versionNumber, String targetRoles, Path path) { }
 }

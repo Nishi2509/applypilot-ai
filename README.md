@@ -21,13 +21,13 @@ For direct development, use Java 21/Maven, Python 3.12 and Node 22. Run
 `mvn test` in `backend`, `pytest` in `ai-service`, and `npm run lint` in
 `frontend` after installing each service's dependencies.
 
-No application email can be sent by scheduled or automatic processing. Future
+No application email can be sent by scheduled or automatic processing.
 Gmail sending is explicitly approval-gated and will only report success after
 Gmail confirms it.
 
 ## Master resume
 
-In **Resume Studio**, upload both your recruiter-ready PDF and its original
+In **Resume Studio**, upload your recruiter-ready PDF and, if available, its original
 LaTeX `.tex` source. The application stores each submission as an immutable,
 user-owned version under `storage/resumes/` (mounted persistently into the
 backend container). When an application does not need a job-specific resume,
@@ -72,7 +72,7 @@ connecting Gmail or Google Sheets:
 GOOGLE_CLIENT_ID=...
 GOOGLE_CLIENT_SECRET=...
 GOOGLE_REDIRECT_URI=http://localhost:8080/api/v1/integrations/google/callback
-APP_FRONTEND_BASE_URL=http://localhost:3001
+APP_FRONTEND_BASE_URL=http://localhost:3000
 APP_TOKEN_ENCRYPTION_KEY=<Base64-encoded 32-byte key>
 ```
 

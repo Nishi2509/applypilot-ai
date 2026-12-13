@@ -1,0 +1,3 @@
+ALTER TABLE applications
+  ADD COLUMN hr_email VARCHAR(320) NULL,
+  ADD COLUMN hr_phone VARCHAR(50) NULL;

@@ -41,17 +41,26 @@ public class GoogleOAuthService {
         if (connection.getUserId() == null) connection.create(authorizationState.getUserId(), PROVIDER, encryptedAccess, encryptedRefresh, expiry, token.scope() == null ? authorizationState.getRequestedScopes() : token.scope()); else connection.update(encryptedAccess, encryptedRefresh, expiry, token.scope() == null ? authorizationState.getRequestedScopes() : token.scope());
         connections.save(connection); states.delete(authorizationState);
     }
-    public boolean isConnected(UUID userId) { return connections.findByUserIdAndProvider(userId, PROVIDER).isPresent(); }
+    @Transactional public boolean isConnected(UUID userId) {
+        if (!isConfigured() || connections.findByUserIdAndProvider(userId, PROVIDER).isEmpty()) return false;
+        try { accessToken(userId); return true; }
+        catch (IllegalArgumentException e) { return false; }
+    }
     @Transactional public String accessToken(UUID userId) {
+        if (!isConfigured()) throw new IllegalArgumentException("Google OAuth is not configured on this laptop. Restore its settings in .env and restart the backend.");
         OAuthConnection connection = connections.findByUserIdAndProvider(userId, PROVIDER).orElseThrow(() -> new IllegalArgumentException("Connect Gmail before sending an application email."));
-        if (connection.getExpiresAt() == null || connection.getExpiresAt().isAfter(Instant.now().plusSeconds(60))) return cipher.decrypt(connection.getEncryptedAccessToken());
+        if (connection.getExpiresAt() == null || connection.getExpiresAt().isAfter(Instant.now().plusSeconds(60))) return decryptToken(connection.getEncryptedAccessToken());
         if (connection.getEncryptedRefreshToken() == null) throw new IllegalArgumentException("Reconnect Gmail to refresh its sending permission.");
         try {
-            String form = "client_id=" + encode(properties.google().clientId()) + "&client_secret=" + encode(properties.google().clientSecret()) + "&refresh_token=" + encode(cipher.decrypt(connection.getEncryptedRefreshToken())) + "&grant_type=refresh_token";
+            String form = "client_id=" + encode(properties.google().clientId()) + "&client_secret=" + encode(properties.google().clientSecret()) + "&refresh_token=" + encode(decryptToken(connection.getEncryptedRefreshToken())) + "&grant_type=refresh_token";
             GoogleTokenResponse token = restClient.post().uri("https://oauth2.googleapis.com/token").contentType(MediaType.APPLICATION_FORM_URLENCODED).body(form).retrieve().body(GoogleTokenResponse.class);
             if (token == null || token.accessToken() == null) throw new IllegalArgumentException("Google could not refresh the Gmail connection.");
             connection.update(cipher.encrypt(token.accessToken()), token.refreshToken() == null ? null : cipher.encrypt(token.refreshToken()), token.expiresIn() == null ? null : Instant.now().plusSeconds(token.expiresIn()), token.scope() == null ? connection.getScopes() : token.scope()); connections.save(connection); return token.accessToken();
         } catch (RestClientException exception) { throw new IllegalArgumentException("Reconnect Gmail to refresh its sending permission."); }
+    }
+    private String decryptToken(String encrypted) {
+        try { return cipher.decrypt(encrypted); }
+        catch (IllegalArgumentException | IllegalStateException e) { throw new IllegalArgumentException("The saved Gmail connection cannot be read. Restore the original APP_TOKEN_ENCRYPTION_KEY or reconnect Gmail in Integrations.", e); }
     }
     private GoogleTokenResponse exchange(String code) { try { String form = "code=" + encode(code) + "&client_id=" + encode(properties.google().clientId()) + "&client_secret=" + encode(properties.google().clientSecret()) + "&redirect_uri=" + encode(properties.google().redirectUri()) + "&grant_type=authorization_code"; GoogleTokenResponse response = restClient.post().uri("https://oauth2.googleapis.com/token").contentType(MediaType.APPLICATION_FORM_URLENCODED).body(form).retrieve().body(GoogleTokenResponse.class); if (response == null || response.accessToken() == null) throw new IllegalArgumentException("Google did not return an access token"); return response; } catch (RestClientException e) { throw new IllegalArgumentException("Could not exchange the Google authorization code", e); } }
     private String randomState() { byte[] bytes = new byte[32]; random.nextBytes(bytes); return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes); }
